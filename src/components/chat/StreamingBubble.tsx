@@ -71,7 +71,7 @@ const StreamingBubble = forwardRef<StreamingBubbleHandle, Props>(
 export default StreamingBubble;
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 12, paddingBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingRight: 0, paddingBottom: 8 },
   avatar: {
     width: 30,
     height: 30,

@@ -1,97 +1,52 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# AiFiesta — Streaming LLM Chat
 
-# Getting Started
+A React Native chat screen that streams LLM responses smoothly on iOS and Android.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+---
 
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
+## Setup
 
 ```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
+npm start                  # Metro
+npm run android            # Android
+bundle exec pod install    # iOS (first time)
+npm run ios                # iOS
 ```
 
-## Step 2: Build and run your app
+---
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+## How It Works
 
-### Android
+### Smooth streaming — no bursting
+Tokens from SSE are pushed into a plain array ref. A `setInterval` at 30 ms pops one token per tick and writes it directly into the bubble via an imperative ref (`appendToken`) — zero `setState` calls during streaming. SSE delivery speed is fully decoupled from render speed.
 
-```sh
-# Using npm
-npm run android
+### No FlatList re-renders during streaming
+`MessageBubble` exposes `appendToken` / `getText` via `useImperativeHandle`. The drain loop calls the ref directly — `ChatScreen` and `FlatList` never re-render mid-stream. Only the active bubble updates its own internal state.
 
-# OR using Yarn
-yarn android
+### Zero-flicker transition
+`MessageBubble` handles both streaming and finalized states as one component. Transition is a single `setMessages` call flipping `streaming: false` — same component instance, same list position, no unmount/remount, no flicker.
+
+### Blinking cursor
+`Animated.Text` nested **inside** the message `Text` as an inline child — the only way to place it at the true end of wrapped text. Driven by `useNativeDriver: true`.
+
+### Stop button
+Synchronously: cancels SSE → clears interval → flushes token queue into bubble → finalizes message. No async path can deliver tokens after cancellation.
+
+### Auto-scroll
+Tracks `isAtBottomRef` via `onScroll`. Only scrolls when user is near the bottom. Force-scrolls on new message send. Never scrolls per-token — only once when the full response is done.
+
+## Follow-up: Second message during streaming
+
+If the user sends a new message while the AI is still replying, the app instantly cuts off the old reply — telling the server to stop, switching off the internal typewriter, saving any words that were waiting to be printed, and locking whatever the AI managed to say into a normal chat bubble that stays visible on screen — then immediately starts streaming the fresh reply. In this project all of that cleanup happens in one uninterrupted step, so there is never a moment where the old stream and the new one are both running, words from the old reply cannot bleed into the new bubble, and the user sees a clean handoff with the partial answer preserved above and the new response starting right below it. 
+
+A better alternative to cutting the stream off would be to introduce a message queue — instead of interrupting the AI, the second message silently waits in line, the AI finishes its current answer fully, and only then picks up the next question, which means every message gets a complete thoughtful reply rather than a truncated one, and the experience feels less abrupt and more like talking to someone who politely finishes their sentence before responding to the next thing you said.
+
+---
+
+## Real Backend
+
+```ts
+connectSSE('https://your-api.com')
 ```
 
-### iOS
-
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
-
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
-
-```sh
-bundle install
-```
-
-Then, and every time you update your native dependencies, run:
-
-```sh
-bundle exec pod install
-```
-
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+Expected: `POST /chat/stream` → `text/event-stream` with `data: {"token":"..."}` lines ending with `data: [DONE]`.

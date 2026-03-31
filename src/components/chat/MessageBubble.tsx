@@ -1,8 +1,17 @@
-import React, { memo, useMemo, useEffect, useRef } from 'react';
+import React, {
+  memo,
+  useMemo,
+  useEffect,
+  useRef,
+  useState,
+  useImperativeHandle,
+  forwardRef,
+} from 'react';
 import { View, Text, Animated, StyleSheet } from 'react-native';
 import { Message, ACCENT } from '../../types/chat';
 
-// Renders inline inside a <Text> — follows the last character exactly
+// ─── Streaming cursor ─────────────────────────────────────────────────────────
+
 const BlinkingCursor = memo(({ isDark }: { isDark: boolean }) => {
   const opacity = useRef(new Animated.Value(1)).current;
 
@@ -24,61 +33,86 @@ const BlinkingCursor = memo(({ isDark }: { isDark: boolean }) => {
   );
 });
 
-type Props = {
-  message: Message;
-  isDark: boolean;
+// ─── Public handle (for streaming text updates via ref) ───────────────────────
+
+export type MessageBubbleHandle = {
+  appendToken: (token: string) => void;
+  getText: () => string;
 };
 
-const MessageBubble = memo(({ message, isDark }: Props) => {
-  const isUser = message.sender === 'user';
+// ─── Bubble ───────────────────────────────────────────────────────────────────
 
-  const time = useMemo(
-    () =>
-      new Date(message.timestamp).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    [message.timestamp],
-  );
+type Props = { message: Message; isDark: boolean };
 
-  return (
-    <View style={[styles.row, isUser ? styles.rowRight : styles.rowLeft]}>
-      {!isUser && (
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>AI</Text>
-        </View>
-      )}
-      <View
-        style={[
-          styles.bubble,
-          isUser
-            ? styles.bubbleUser
-            : isDark
-              ? styles.bubbleBotDark
-              : styles.bubbleBot,
-        ]}>
-        {/* Cursor nested inside Text — renders at the true end of the last line */}
-        <Text
+const MessageBubble = memo(
+  forwardRef<MessageBubbleHandle, Props>(({ message, isDark }, ref) => {
+    const isUser = message.sender === 'user';
+
+    // Internal streaming text — only used when message.streaming === true
+    const streamTextRef = useRef('');
+    const [streamText, setStreamText] = useState('');
+
+    useImperativeHandle(ref, () => ({
+      appendToken(token: string) {
+        streamTextRef.current += token;
+        setStreamText(streamTextRef.current);
+      },
+      getText() {
+        return streamTextRef.current;
+      },
+    }), []);
+
+    // While streaming: show internally accumulated text
+    // When done:       show message.text (finalized by parent, same content → no visual jump)
+    const displayText = message.streaming ? streamText : message.text;
+
+    const time = useMemo(
+      () =>
+        new Date(message.timestamp).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      [message.timestamp],
+    );
+
+    return (
+      <View style={[styles.row, isUser ? styles.rowRight : styles.rowLeft]}>
+        {!isUser && (
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>AI</Text>
+          </View>
+        )}
+        <View
           style={[
-            styles.bubbleText,
-            !isUser && (isDark ? styles.botTextDark : styles.botTextLight),
+            styles.bubble,
+            isUser
+              ? styles.bubbleUser
+              : isDark
+                ? styles.bubbleBotDark
+                : styles.bubbleBot,
           ]}>
-          {message.text}
-          {message.streaming && <BlinkingCursor isDark={isDark} />}
-        </Text>
-        {!message.streaming && (
           <Text
             style={[
-              styles.timestamp,
-              !isUser && (isDark ? styles.timestampBotDark : styles.timestampBotLight),
+              styles.bubbleText,
+              !isUser && (isDark ? styles.botTextDark : styles.botTextLight),
             ]}>
-            {time}
+            {displayText}
+            {message.streaming && <BlinkingCursor isDark={isDark} />}
           </Text>
-        )}
+          {!message.streaming && (
+            <Text
+              style={[
+                styles.timestamp,
+                !isUser && (isDark ? styles.timestampBotDark : styles.timestampBotLight),
+              ]}>
+              {time}
+            </Text>
+          )}
+        </View>
       </View>
-    </View>
-  );
-});
+    );
+  }),
+);
 
 export default MessageBubble;
 
@@ -86,7 +120,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   rowRight: { justifyContent: 'flex-end' },
   rowLeft: { justifyContent: 'flex-start' },
-
   avatar: {
     width: 30,
     height: 30,
@@ -96,17 +129,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avatarText: { color: '#fff', fontWeight: '700', fontSize: 10 },
-
   bubble: {
     maxWidth: '75%',
     borderRadius: 18,
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  bubbleUser: {
-    backgroundColor: ACCENT,
-    borderBottomRightRadius: 4,
-  },
+  bubbleUser: { backgroundColor: ACCENT, borderBottomRightRadius: 4 },
   bubbleBot: {
     backgroundColor: '#fff',
     borderBottomLeftRadius: 4,
@@ -116,10 +145,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.06,
     shadowRadius: 2,
   },
-  bubbleBotDark: {
-    backgroundColor: '#2A2A2A',
-    borderBottomLeftRadius: 4,
-  },
+  bubbleBotDark: { backgroundColor: '#2A2A2A', borderBottomLeftRadius: 4 },
   bubbleText: { fontSize: 15, color: '#fff', lineHeight: 21 },
   botTextLight: { color: '#111' },
   botTextDark: { color: '#F0F0F0' },

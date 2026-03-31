@@ -13,11 +13,10 @@ import {
   ListRenderItemInfo,
   NativeSyntheticEvent,
   NativeScrollEvent,
+  Keyboard,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ChatHeader from '../components/chat/ChatHeader';
-import MessageBubble from '../components/chat/MessageBubble';
-import StreamingBubble, { StreamingBubbleHandle } from '../components/chat/StreamingBubble';
+import MessageBubble, { MessageBubbleHandle } from '../components/chat/MessageBubble';
 import ChatInput from '../components/chat/ChatInput';
 import { connectSSE, SSEConnection, CancelStream } from '../services/chatService';
 import { Message } from '../types/chat';
@@ -29,9 +28,10 @@ const DRAIN_MS = 30;
 
 export default function ChatScreen() {
   const isDark = useColorScheme() === 'dark';
-  const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<Message>>(null);
-  const streamingBubbleRef = useRef<StreamingBubbleHandle>(null);
+
+  // Ref to the currently streaming MessageBubble — drain writes here directly
+  const activeBubbleRef = useRef<MessageBubbleHandle | null>(null);
 
   const sseRef = useRef<SSEConnection | null>(null);
   const cancelStreamRef = useRef<CancelStream | null>(null);
@@ -39,19 +39,31 @@ export default function ChatScreen() {
   const drainRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sseFinishedRef = useRef(false);
   const activeBotIdRef = useRef<string | null>(null);
-  const botTimestampRef = useRef(0);
 
   const isAtBottomRef = useRef(true);
+
+  const [keyboardSpace, setKeyboardSpace] = useState(0);
+
+  useEffect(() => {
+    const show = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      e => setKeyboardSpace(e.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setKeyboardSpace(0),
+    );
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   const [messages, setMessages] = useState<Message[]>([
     { id: nextId(), text: 'Hello! How can I help you today?', sender: 'bot', timestamp: Date.now() },
   ]);
-  const [isStreaming, setIsStreaming] = useState(false);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
 
   useEffect(() => {
-    sseRef.current = connectSSE(/* 'https://your-api.com' */);
+    sseRef.current = connectSSE();
     return () => sseRef.current?.disconnect();
   }, []);
 
@@ -80,26 +92,29 @@ export default function ChatScreen() {
       drainRef.current = null;
     }
 
-    // Flush remaining queued tokens into the bubble ref so getText() is accurate
+    // Flush remaining queue directly into the bubble
     const queued = tokenQueueRef.current.join('');
-    if (queued) streamingBubbleRef.current?.appendToken(queued);
+    if (queued) activeBubbleRef.current?.appendToken(queued);
     tokenQueueRef.current = [];
     sseFinishedRef.current = false;
 
-    return { finalText: streamingBubbleRef.current?.getText() ?? '', botId: activeBotIdRef.current };
+    return {
+      finalText: activeBubbleRef.current?.getText() ?? '',
+      botId: activeBotIdRef.current,
+    };
   }, []);
 
   const stopTyping = useCallback(() => {
     const { finalText, botId } = _cancelActive();
     activeBotIdRef.current = null;
+    activeBubbleRef.current = null;
 
-    setIsStreaming(false);
-    if (botId) {
-      setMessages(prev => [
-        ...prev,
-        { id: botId, text: finalText, sender: 'bot', timestamp: botTimestampRef.current },
-      ]);
-    }
+    // Finalize the streaming bubble in-place — same component, no remount
+    setMessages(prev =>
+      prev.map(m =>
+        m.id === botId ? { ...m, text: finalText, streaming: false } : m,
+      ),
+    );
     setIsTyping(false);
   }, [_cancelActive]);
 
@@ -107,42 +122,41 @@ export default function ChatScreen() {
     const text = input.trim();
     if (!text) return;
 
-    // Cancel current stream and commit partial bubble to list
+    // Cancel any active stream and finalize its bubble
     if (activeBotIdRef.current) {
       const { finalText, botId } = _cancelActive();
-      setIsStreaming(false);
-      if (botId) {
-        setMessages(prev => [
-          ...prev,
-          { id: botId, text: finalText, sender: 'bot', timestamp: botTimestampRef.current },
-        ]);
-      }
+      activeBotIdRef.current = null;
+      activeBubbleRef.current = null;
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === botId ? { ...m, text: finalText, streaming: false } : m,
+        ),
+      );
     }
 
     setInput('');
 
     const botId = nextId();
     activeBotIdRef.current = botId;
-    botTimestampRef.current = Date.now();
     sseFinishedRef.current = false;
 
-    // Add only the user message to FlatList — bot message is handled by StreamingBubble
+    // Both user msg and empty bot placeholder added at once
     setMessages(prev => [
       ...prev,
       { id: nextId(), text, sender: 'user', timestamp: Date.now() },
+      { id: botId, text: '', sender: 'bot', timestamp: Date.now(), streaming: true },
     ]);
-    setIsStreaming(true);
     setIsTyping(true);
 
     isAtBottomRef.current = true;
     setTimeout(() => scrollToBottom(true), 150);
 
-    // Drain loop — calls ref directly, NO setMessages, NO ChatScreen re-render
+    // Drain — writes tokens directly into the bubble ref, zero setMessages calls
     drainRef.current = setInterval(() => {
       const token = tokenQueueRef.current.shift();
 
       if (token !== undefined) {
-        streamingBubbleRef.current?.appendToken(token);
+        activeBubbleRef.current?.appendToken(token);
         return;
       }
 
@@ -150,19 +164,19 @@ export default function ChatScreen() {
         clearInterval(drainRef.current!);
         drainRef.current = null;
         cancelStreamRef.current = null;
+
+        const finalText = activeBubbleRef.current?.getText() ?? '';
         activeBotIdRef.current = null;
+        activeBubbleRef.current = null;
 
-        const finalText = streamingBubbleRef.current?.getText() ?? '';
-
-        // Atomically: hide streaming bubble + add finalized message to FlatList
-        setIsStreaming(false);
-        setMessages(prev => [
-          ...prev,
-          { id: botId, text: finalText, sender: 'bot', timestamp: botTimestampRef.current },
-        ]);
+        // One setMessages call when stream is done — updates streaming flag
+        // Same component stays mounted → zero flicker
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === botId ? { ...m, text: finalText, streaming: false } : m,
+          ),
+        );
         setIsTyping(false);
-
-        // Scroll once — when the full response is done
         setTimeout(() => scrollToBottom(true), 50);
       }
     }, DRAIN_MS);
@@ -176,29 +190,27 @@ export default function ChatScreen() {
 
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<Message>) => (
-      <MessageBubble message={item} isDark={isDark} />
+      <MessageBubble
+        ref={item.streaming ? activeBubbleRef : null}
+        message={item}
+        isDark={isDark}
+      />
     ),
     [isDark],
   );
 
   const keyExtractor = useCallback((item: Message) => item.id, []);
 
-  // Stable ref so FlatList never sees a new prop reference for the footer
-  const listFooter = isStreaming
-    ? <StreamingBubble ref={streamingBubbleRef} isDark={isDark} />
-    : null;
-
   return (
     <KeyboardAvoidingView
-      style={[styles.container, isDark && styles.containerDark]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={insets.top}>
+      style={[
+        styles.container,
+        isDark && styles.containerDark,
+        { paddingBottom: Platform.OS === 'ios' ? keyboardSpace : 0 },
+      ]}
+      behavior={undefined}>
       <ChatHeader isDark={isDark} />
 
-      {/*
-        FlatList: finalized messages only.
-        Never re-renders during streaming — zero flicker.
-      */}
       <FlatList
         ref={listRef}
         data={messages}
@@ -208,7 +220,6 @@ export default function ChatScreen() {
         showsVerticalScrollIndicator={false}
         onScroll={handleScroll}
         scrollEventThrottle={100}
-        ListFooterComponent={listFooter}
         removeClippedSubviews
         maxToRenderPerBatch={15}
         windowSize={10}

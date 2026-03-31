@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import {
   View,
   TextInput,
@@ -6,9 +6,9 @@ import {
   StyleSheet,
   Platform,
   Keyboard,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 import { ACCENT } from '../../types/chat';
 
 type Props = {
@@ -23,6 +23,19 @@ type Props = {
 const ChatInput = memo(({ value, isDark, isTyping, onChangeText, onSend, onStop }: Props) => {
   const insets = useSafeAreaInsets();
   const canSend = value.trim().length > 0;
+  const [keyboardSpace, setKeyboardSpace] = useState(0);
+
+  useEffect(() => {
+    const show = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      e => setKeyboardSpace(e.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setKeyboardSpace(0),
+    );
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   const handleSend = () => {
     Keyboard.dismiss();
@@ -34,7 +47,7 @@ const ChatInput = memo(({ value, isDark, isTyping, onChangeText, onSend, onStop 
       style={[
         styles.container,
         isDark ? styles.containerDark : styles.containerLight,
-        { paddingBottom: Platform.OS === 'ios' ? insets.bottom + 8 : 8 },
+        { paddingBottom: Platform.OS === 'ios' ? (keyboardSpace > 0 ? 8 : insets.bottom + 8) : 8 },
       ]}>
       <TextInput
         style={[styles.input, isDark && styles.inputDark]}
@@ -58,22 +71,10 @@ const ChatInput = memo(({ value, isDark, isTyping, onChangeText, onSend, onStop 
           onPress={handleSend}
           disabled={!canSend}
           activeOpacity={0.8}>
-          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-            <Path
-              d="M22 2L11 13"
-              stroke="#fff"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d="M22 2L15 22L11 13L2 9L22 2Z"
-              stroke="#fff"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </Svg>
+          <Image
+            source={require('../../../assets/send.png')}
+            style={styles.sendIcon}
+          />
         </TouchableOpacity>
       )}
     </View>
@@ -118,6 +119,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sendBtnDisabled: { backgroundColor: '#C0BEF0' },
+  sendIcon: { width: 20, height: 20, resizeMode: 'contain', tintColor: '#fff' },
   sendBtnText: { color: '#fff', fontSize: 20, fontWeight: '700' },
   stopBtn: {
     width: 40,
